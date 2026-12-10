@@ -1,7 +1,7 @@
 """CPU retrieval baselines with a common fit and recommendation interface."""
 
 from dataclasses import dataclass
-from typing import Protocol, Self
+from typing import Protocol, Self, runtime_checkable
 
 import numpy as np
 import pandas as pd
@@ -52,12 +52,21 @@ class Request:
     time_ms: int
 
 
-class Recommender(Protocol):
-    def fit(self, training: TrainingData) -> Self: ...
-
+class Ranker(Protocol):
     def recommend(self, request: Request, candidates: ItemIds, k: int) -> ItemIds:
         """Return up to k distinct items from the supplied ascending, unique raw IDs."""
         ...
+
+
+class Recommender(Ranker, Protocol):
+    def fit(self, training: TrainingData) -> Self: ...
+
+
+@runtime_checkable
+class BatchedRanker(Protocol):
+    def recommend_batch(
+        self, users: ItemIds, candidates: ItemIds, k: int, *, time_ms: int | None = None
+    ) -> list[ItemIds]: ...
 
 
 def _rank(candidates: ItemIds, scores: Scores, k: int) -> ItemIds:

@@ -2,6 +2,7 @@
 
 import json
 import platform
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from hashlib import file_digest
 from pathlib import Path
@@ -12,10 +13,12 @@ import scipy
 
 from readams.data.schema import CHINA_OFFSET_MS, DAY_MS, EXPOSURE_KEYS
 from readams.retrieval.baselines import (
+    BatchedRanker,
     ExposureHistory,
     ItemItemCF,
     Popularity,
     RandomRecommender,
+    Ranker,
     Recommender,
     Request,
     TrainingData,
@@ -24,7 +27,6 @@ from readams.retrieval.factorization import (
     BPR,
     ALSConfig,
     BPRConfig,
-    FactorRecommender,
     ImplicitALS,
 )
 
@@ -127,7 +129,7 @@ class _Summary:
             total.recall + metrics.recall, total.ndcg + metrics.ndcg
         )
 
-    def report(self, models: dict[str, Recommender]) -> dict[str, object]:
+    def report(self, models: Mapping[str, Ranker]) -> dict[str, object]:
         result = asdict(self)
         result["metrics"] = {
             model: {
@@ -159,7 +161,7 @@ def _evaluate_regime(
     positive_users: set[int],
     cutoff: int,
     k: int,
-    models: dict[str, Recommender],
+    models: Mapping[str, Ranker],
 ) -> dict[str, object]:
     resolved, label_audit = resolve_exposure_labels(rows)
     positives = resolved.loc[resolved["label"].eq(1)].assign(day=_local_day)
@@ -199,8 +201,10 @@ def _evaluate_regime(
             batch = scored[start : start + 128]
             batch_users = np.array([user for user, _, _ in batch], dtype=np.int64)
             for name, model in models.items():
-                if isinstance(model, FactorRecommender):
-                    recommendations = model.recommend_batch(batch_users, candidates, k)
+                if isinstance(model, BatchedRanker):
+                    recommendations = model.recommend_batch(
+                        batch_users, candidates, k, time_ms=as_of
+                    )
                 elif name in daily_rankings:
                     recommendations = [daily_rankings[name]] * len(batch)
                 else:
@@ -283,6 +287,65 @@ def _evaluate(
     if factors is not None:
         models.update(factors)
 
+    snapshot = load_snapshot(
+        bundle, config.label_lag_minutes, with_history=factors is not None
+    )
+    for model in models.values():
+        model.fit(snapshot.training)
+
+    return {
+        "format_version": 1,
+        "protocol": "full_catalogue_user_day",
+        "config": asdict(config),
+        "target": snapshot.target,
+        "cutoffs_ms": snapshot.cutoffs_ms,
+        "inputs_sha256": snapshot.inputs_sha256,
+        "software": {
+            "python": platform.python_version(),
+            "numpy": np.__version__,
+            "pandas": pd.__version__,
+            "scipy": scipy.__version__,
+        },
+        "training": snapshot.training_audit,
+        "validation": snapshot.evaluate(models, config.k),
+    }
+
+
+@dataclass(frozen=True)
+class ValidationSnapshot:
+    training: TrainingData
+    validation: dict[str, pd.DataFrame]
+    first_seen: pd.Series
+    training_users: set[int]
+    training_items: set[int]
+    positive_users: set[int]
+    target: str
+    cutoffs_ms: dict[str, int]
+    inputs_sha256: dict[str, str]
+    training_audit: dict[str, int]
+
+    def evaluate(
+        self, models: Mapping[str, Ranker], k: int, regimes: tuple[str, ...] = REGIMES
+    ) -> dict[str, dict[str, object]]:
+        return {
+            regime: _evaluate_regime(
+                self.validation[regime],
+                self.first_seen,
+                self.training_users,
+                self.training_items,
+                self.positive_users,
+                self.training.cutoff_ms,
+                k,
+                models,
+            )
+            for regime in regimes
+        }
+
+
+def load_snapshot(
+    bundle: Path, lag_minutes: int, *, with_history: bool
+) -> ValidationSnapshot:
+    """Read the shared train and validation inputs without opening test partitions."""
     manifest_path = bundle / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or manifest.get("format_version") != 1:
@@ -311,14 +374,14 @@ def _evaluate(
         regime: _read_partition(path, exposure, cutoff, test_start)
         for exposure, (regime, path) in enumerate(validation_paths.items())
     }
-    lag_ms = config.label_lag_minutes * 60_000
+    lag_ms = lag_minutes * 60_000
     label_cutoff = cutoff - lag_ms
     resolved, train_audit = resolve_exposure_labels(
         train.loc[train["time_ms"].lt(label_cutoff)]
     )
     history = (
         ExposureHistory(train, resolved.loc[resolved["label"].eq(0)], lag_ms)
-        if factors is not None
+        if with_history
         else None
     )
     training = TrainingData(resolved.loc[resolved["label"].eq(1)], cutoff, history)
@@ -333,26 +396,20 @@ def _evaluate(
         .min()
     )
 
-    for model in models.values():
-        model.fit(training)
-
-    return {
-        "format_version": 1,
-        "protocol": "full_catalogue_user_day",
-        "config": asdict(config),
-        "target": target,
-        "cutoffs_ms": {"validation": cutoff, "test": test_start},
-        "inputs_sha256": {
+    return ValidationSnapshot(
+        training=training,
+        validation=validation,
+        first_seen=first_seen,
+        training_users=training_users,
+        training_items=training_items,
+        positive_users=positive_users,
+        target=target,
+        cutoffs_ms={"validation": cutoff, "test": test_start},
+        inputs_sha256={
             path.relative_to(bundle).as_posix(): _sha256(path)
             for path in (manifest_path, train_path, *validation_paths.values())
         },
-        "software": {
-            "python": platform.python_version(),
-            "numpy": np.__version__,
-            "pandas": pd.__version__,
-            "scipy": scipy.__version__,
-        },
-        "training": {
+        training_audit={
             **train_audit,
             "partition_rows": len(train),
             "label_cutoff_ms": label_cutoff,
@@ -363,17 +420,4 @@ def _evaluate(
             "positive_users": len(positive_users),
             "positive_items": training.positives["video_id"].nunique(),
         },
-        "validation": {
-            regime: _evaluate_regime(
-                rows,
-                first_seen,
-                training_users,
-                training_items,
-                positive_users,
-                cutoff,
-                config.k,
-                models,
-            )
-            for regime, rows in validation.items()
-        },
-    }
+    )

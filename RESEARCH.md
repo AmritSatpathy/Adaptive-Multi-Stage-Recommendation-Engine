@@ -17,6 +17,10 @@ The M2 collaborative baseline computes item–item cosine similarity over a spar
 
 The ALS implementation uses a Gram matrix for the unit-confidence background and adds sparse confidence corrections for positives. BPR uses the gradient of the pairwise logistic loss for each sampled triple. Its exposed and unobserved arms test how the source and availability of negative evidence affect matched catalogue recovery. [Factorization and sampling decisions](docs/decisions/0003-implicit-feedback-factorization.md).
 
+The two-tower implementation separates query and item encoders, then scores their dot product or cosine similarity. The masked softmax compares a positive with valid alternatives, while the BPR loss averages pairwise logistic terms. The in-batch arm uses popularity as implicitly induced by positive batches. The explicit popularity arm instead samples from the strictly prior exposure stream. Neither arm applies a sampling-probability correction in M4. [Two-tower decisions](docs/decisions/0004-two-tower-retrieval.md).
+
+M5 measures HNSW candidate fidelity as the fraction of exact top-k neighbors it recovers. Cosine search uses normalized vectors and the same inner-product metric in both FAISS indexes. Catalogue size, candidate count, batch size, and filter selectivity influence the cost of this comparison. [FAISS index choices](https://github.com/facebookresearch/faiss/wiki/Faiss-indexes) · [Measured comparison](docs/learning/kuairand-faiss-results.md).
+
 ## Ranking and adaptive computation
 
 | Work | Foundation and project implication |
@@ -26,12 +30,20 @@ The ALS implementation uses a Gram matrix for the unit-confidence background and
 | Huang et al., ICLR 2018 | MSDNet uses early exits and allocates more inference to harder inputs under a compute budget. The analogous experiment here is to cap work by request budget and use measured ambiguity to allocate remaining headroom. The paper studies image classification. [Author preprint](https://arxiv.org/abs/1703.09844) |
 | CascadeRec and MARS, 2026 preprints | These recent systems describe adaptive, request-dependent work in recommendation cascades. They use different models, workloads and environments from this project. The deployment and performance reports are authors' claims and have had no independent verification in this review. [CascadeRec](https://arxiv.org/abs/2611.08566) · [MARS](https://arxiv.org/abs/2611.24006) |
 
+M6 contrasts binary cross-entropy with NDCG-weighted within-window pair gradients on identical observed outcomes. The early retriever sets which exposures can enter either objective. Conditional NDCG can rise even when that retrieval step captures only a fraction of the logged positives, so report both quantities. [Exposure-supported comparison](docs/learning/kuairand-ranking-results.md).
+
+M7 estimates intra-list diversity from pairwise distances in the frozen item embedding space. Its popularity control uses smoothed exposure self-information, a proxy for how rarely an indexed item appeared in the standard training history. Those measurements complement NDCG on the same supported windows. [Novelty and diversity metrics](https://castells.github.io/papers/recsys2011.pdf) · [Project protocol](docs/decisions/0007-bounded-diversity-reranking.md).
+
+M8 uses staged rules for request difficulty and remaining time. An observed retrieval score gap can lower the rank width, and calibrated stage costs constrain what work starts next. Evaluate the final list against all eligible logged positives in each paired window and measure whole-request latency alongside stage estimates. [Request-budget protocol](docs/decisions/0008-staged-budget-controller.md).
+
 ## Exposure and evaluation
 
 - KuaiRand's intervention replaces selected logged feed positions with randomly chosen items from a defined pool. Pure retains events for pool items and supplies incomplete histories. Its `is_click` field includes valid plays for one UI. Treat results as conditional on the documented population, surfaces and pool. [Dataset paper](https://arxiv.org/abs/2208.08696) · [Official schema](https://github.com/chongminggao/KuaiRand)
 - Schnabel et al. model recommendations as treatments. Inverse propensity weighting uses terms such as `observed_loss / exposure_probability` under support, correctly specified propensities and the relevant identification assumptions. Near-zero support can make estimates unstable. Start with descriptive performance on randomized logged exposures and record the applicable population and support. [ICML 2016](https://proceedings.mlr.press/v48/schnabel16.html)
 - Li et al. use replay for contextual bandits with randomized logging, accepting events where a target policy matches the logged action. Verify action space, assignment and context semantics before replay. A single randomized position cannot identify the value of an arbitrary top-k slate. [WWW 2011](https://arxiv.org/abs/1003.5956)
 - Krichene and Rendle show that sampled ranking metrics can disagree with their full-catalogue counterparts. Report protocols separately and freeze sampled candidates, eligibility, and seeds across models. [KDD 2020](https://arxiv.org/abs/1912.02263)
+
+The offline study keeps catalogue recovery, logged mixed windows and sampled candidate ordering separate because their candidate pools and label support differ. Paired user resampling preserves windows from the same person when estimating quality differences. Latency resampling uses whole serial trials. [Offline study protocol](docs/decisions/0009-frozen-offline-study.md).
 
 ## Testable questions
 

@@ -25,27 +25,35 @@ For a request at time `t`, history reads use timestamps strictly before `t`, eve
 | Component | Design |
 | --- | --- |
 | Baselines | Shared fit and recommendation interface for random, global and decayed popularity, sparse item–item CF, implicit ALS and BPR. The factorization command uses the same validation queries, eligible IDs, metric definitions and training-label gap as the baseline command. |
-| Two towers | Encode user ID and an aggregated past history and item ID with proven as-of metadata. Use PyTorch, checkpoint the best validation model, and export batched item vectors. Keep comparisons between embedding sizes, losses and negative samplers configurable. |
-| Retrieval | Use exact FAISS and HNSW on the same embeddings, similarity, and output eligibility rules. Track ANN fidelity and model relevance as separate quantities. Store vector/model version and ID mapping with the index. |
-| Ranking | Compare retrieval order, pointwise LightGBM, and LambdaMART. Training examples come from temporally earlier retrieval or out-of-fold predictions, intersected with supported outcomes. Compute history features before the query and include retrieval scores only when generated as they would be at evaluation time. |
-| Re-ranking | Apply bounded re-ranking with MMR, category diversity where as-of metadata is available, and novelty or popularity controls based on past data. Deduplicate by raw item ID before truncation. |
+| Two towers | Independent PyTorch encoders use user and item IDs, mean-pooled mature positive history, prior exposure aggregates, and eligible upload metadata. Select by standard validation NDCG and export learned item vectors in batches. |
+| Retrieval | Exact FAISS Flat and HNSW search use the same M4 item vectors and raw-ID eligibility rules. Immutable bundles store the index, source-vector hash, and ID mapping. HNSW effort can vary per search call. |
+| Ranking | Fit pointwise LightGBM and LambdaMART on identical mixed exposure windows. Use a separately trained and selected early retriever for both ranker training and validation. The two objectives and retrieval-only order share the candidate set. |
+| Re-ranking | Greedy MMR uses frozen item embeddings and a bounded, deduplicated prefix. An optional novelty blend uses standard-training exposure rarity. Category controls require point-in-time metadata. |
 | Serving | FastAPI process loads a consistent model/index bundle, validates requests and records feature, search, ranking, re-ranking and controller durations. Batch candidate scoring within a request. Use a filtered popularity fallback for unknown users or insufficient history. |
 
 Implicit ALS uses sparse positive-event counts and solves regularized normal equations on CPU. BPR learns pairwise rankings using one of two point-in-time negative pools. ALS and BPR batch candidate dot products for offline validation, use popularity for a user without learned factors, and fill leftover slots with eligible items that lack learned factors. [Factorization and sampling decisions](docs/decisions/0003-implicit-feedback-factorization.md).
 
-Pure contains no verified slate/request ID in the supplied logs. Evaluate event-level click prediction on observed exposures first. If LambdaMART needs constructed queries, predeclare bounded user–surface time windows, snapshot features and candidates at each window start, and retain outcome-supported candidates observed within the window. Report observed inclusion, group sizes, exclusions and label mixes. Call the groups offline windows and quantify their sensitivity before using those metrics to select the ranker.
+The two-tower evaluation uses the same query-day catalogue and relevance protocol. It reads users' histories from the frozen standard training snapshot and uses the query timestamp for history, recency, and eligibility. The static item vectors keep catalogue indexing independent of user features and request time. The selected checkpoint and its sorted raw item IDs supply the index input. [Two-tower decisions](docs/decisions/0004-two-tower-retrieval.md).
+
+FAISS Flat provides the exact candidate reference for M5's seeded replay. HNSW's neighbors are evaluated against that reference under the same search width, batch size and availability rules. The saved index bundles support subsequent ranking integration. [FAISS decisions](docs/decisions/0005-faiss-retrieval.md).
+
+Pure contains no verified slate/request ID in the supplied logs. The ranker groups user–surface–day windows, snapshots features and candidates at their anchors, and retains the first resolved outcome per retrieved item within each window. Compare ordering on mixed windows and report pointwise AUC and log loss on all retrieved labeled rows. [Ranking protocol](docs/decisions/0006-exposure-supported-ranking.md).
+
+M7 replays saved M6 rankers on the same supported validation windows. It checks input hashes and baseline metrics, then compares relevance, intra-list diversity, catalogue coverage and novelty at matched cutoffs. The NumPy re-ranker can act on any aligned ranked candidate list with item vectors. [Re-ranking decisions](docs/decisions/0007-bounded-diversity-reranking.md).
 
 ## Adaptive computation
 
-| Policy profile | Retrieval candidates | Rank candidates | Re-rank candidates | Return |
-| --- | ---: | ---: | ---: | ---: |
-| Fast | 100 | 50 | 20 | 10 |
-| Balanced | 300 | 150 | 50 | 10 |
-| Quality | 1,000 | 500 | 100 | 10 |
+| Policy profile | Retrieval candidates | Rank candidates | Re-rank candidates | Return | HNSW effort |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fast | 100 | 50 | 20 | 10 | 128 |
+| Balanced | 300 | 150 | 50 | 10 | 384 |
+| Quality | 1,000 | 500 | 100 | 10 | 1,024 |
 
-Treat these widths as configuration defaults. Profiles also specify HNSW search effort and whether optional stages run. A fixed policy uses its selected profile. The initial adaptive policy selects a feasible retrieval profile using remaining time, queue or in-flight load, history length/activity and latency measurements from prior requests. Once retrieval finishes, use observed elapsed time, score margins or dispersion and validation-calibrated confidence proxies to adjust downstream widths. If estimated headroom falls below the lightest step, return the best available eligible list or invoke the cheap fallback. Use a monotonic clock, include controller and feature costs in the remaining budget, and expose both estimated and actual SLO misses.
+The adaptive policy takes queue time, in-flight load, prior exposure count and calibrated stage costs at admission. It uses actual elapsed monotonic time and the retrieval score gap to choose downstream work. Return the best eligible list available when another stage cannot fit, or use early popularity if retrieval cannot run. The cascade records policy version, stage choices, initial estimated completion and actual elapsed time. HNSW effort is passed per request.
 
-Measure end-to-end latency under load to calibrate policy profiles. Stage quantiles help diagnose bottlenecks, and summing them does not establish an end-to-end percentile. Avoid mutating a shared ANN index's search settings across concurrent requests. Keep policy thresholds fixed during evaluation and save the policy version, inputs and selected profile in benchmark traces. Consider a learned controller only if validation shows measurable value over the rules.
+M8 measures fixed-profile costs on an earlier validation slice before measuring adaptive decisions on a later paired slice. Calibration uses stage p95 values as estimates. Reported end-to-end percentiles come from whole requests. M10 will measure end-to-end latency under HTTP load. [Controller and replay](docs/decisions/0008-staged-budget-controller.md).
+
+M9 evaluates fixed and adaptive policies on later paired validation windows with frozen M8 costs. It selects a feasible fixed comparator per budget, checks a saved plan before reading the test partitions, and reports catalogue recovery separately from label-supported and sampled diagnostics. Quality intervals keep each user's paired windows together and latency intervals resample whole trials. [Offline evaluation](docs/decisions/0009-frozen-offline-study.md).
 
 ## Repository layout
 
@@ -53,8 +61,11 @@ Measure end-to-end latency under load to calibrate policy profiles. Stage quanti
 | --- | --- |
 | `src/readams/data/`, `configs/`, `tests/` | Implemented KuaiRand schema, features, preparation configs, and tests. |
 | `src/readams/retrieval/`, `src/readams/evaluation/` | Implemented CPU retrieval baselines and shared validation reporting. Later milestones extend these packages. |
-| `src/readams/ranking/`, `src/readams/reranking/`, `src/readams/policy/`, `src/readams/serving/` | Planned ranking, list optimization, controller, and service modules. |
+| `src/readams/ranking/` | Implemented exposure-supported examples, point-in-time features, and LightGBM models. |
+| `src/readams/reranking/` | Implemented bounded MMR and exposure-based novelty. |
+| `src/readams/policy/` | Implemented budget rules, model stages and a traced cascade. |
+| `src/readams/serving/` | Planned HTTP service. |
 | `data/` | Ignored input and generated data for local experiments. |
 | `docs/decisions/`, `docs/learning/` | Assumptions and their consequences, plus verified dataset and modeling notes. |
 
-The CPU path is required for smoke tests. Add PyTorch, FAISS, LightGBM and FastAPI when their milestones begin. Profile neural batch sizes and memory on constrained hardware before choosing CUDA training defaults.
+The CPU path is required for smoke tests. Classical baselines run without the optional PyTorch, FAISS and LightGBM extras. Neural retrieval has locked PyTorch CPU and CUDA builds, while vector search and ranking use locked CPU dependencies. Add FastAPI when serving begins. Profile neural batch sizes and memory on constrained hardware before choosing CUDA training defaults.

@@ -75,7 +75,7 @@ class FactorRecommender:
         return self.recommend_batch(np.array([request.user_id]), candidates, k)[0]
 
     def recommend_batch(
-        self, users: ItemIds, candidates: ItemIds, k: int
+        self, users: ItemIds, candidates: ItemIds, k: int, *, time_ms: int | None = None
     ) -> list[ItemIds]:
         fallback = self._popularity.recommend(Request(0, 0), candidates, k)
         ranked = [fallback] * len(users)

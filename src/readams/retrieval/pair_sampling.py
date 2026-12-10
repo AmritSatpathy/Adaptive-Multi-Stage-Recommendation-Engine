@@ -10,6 +10,7 @@ import pandas as pd
 from .baselines import ItemIds, TrainingData
 
 NegativeSource = Literal["exposed", "unobserved"]
+Proposal = Literal["uniform", "popularity"]
 _NEVER = np.iinfo(np.int64).max
 
 
@@ -28,7 +29,12 @@ class SampledPairs:
 class PairSampler:
     """Uniformly sample one eligible negative for each supported positive event."""
 
-    def __init__(self, training: TrainingData, source: NegativeSource) -> None:
+    def __init__(
+        self,
+        training: TrainingData,
+        source: NegativeSource,
+        proposal: Proposal = "uniform",
+    ) -> None:
         history = training.history
         if history is None:
             raise ValueError(
@@ -36,22 +42,39 @@ class PairSampler:
             )
         if source not in ("exposed", "unobserved"):
             raise ValueError("Negative source must be exposed or unobserved")
+        if proposal not in ("uniform", "popularity") or (
+            source == "exposed" and proposal != "uniform"
+        ):
+            raise ValueError("Popularity proposals require the unobserved pool")
 
         self.source = source
         self.users = pd.Index(np.sort(history.exposures["user_id"].unique()))
         self.items = pd.Index(np.sort(history.exposures["video_id"].unique()))
-        anchors = training.positives.sort_values(
+        anchors = training.positives[["user_id", "time_ms", "video_id"]].sort_values(
             ["user_id", "time_ms", "video_id"], kind="stable"
         )
         self._users, self._positives = self._encode(anchors)
         self._time = anchors["time_ms"].to_numpy(dtype=np.int64)
         self.anchor_count = len(anchors)
+        self.anchors = anchors
 
         if source == "unobserved":
-            first_seen = history.exposures.groupby("video_id")["time_ms"].min()
-            first_seen = first_seen.sort_values(kind="stable")
-            self._items = self.items.get_indexer(first_seen.index)
-            self._negative_time = first_seen.to_numpy(dtype=np.int64)
+            if proposal == "uniform":
+                first_seen = history.exposures.groupby("video_id")["time_ms"].min()
+                first_seen = first_seen.sort_values(kind="stable")
+                self._items = self.items.get_indexer(first_seen.index)
+                self._negative_time = first_seen.to_numpy(dtype=np.int64)
+            else:
+                keys = ["time_ms", "user_id", "video_id"]
+                if "tab" in history.exposures:
+                    keys.append("tab")
+                events = (
+                    history.exposures[keys]
+                    .drop_duplicates()
+                    .sort_values(keys, kind="stable")
+                )
+                self._items = self.items.get_indexer(events["video_id"])
+                self._negative_time = events["time_ms"].to_numpy(dtype=np.int64)
             self._start = np.zeros(self.anchor_count, dtype=np.int64)
             self._stop = np.searchsorted(self._negative_time, self._time, side="left")
             self._blocked_before = self._time
@@ -115,7 +138,7 @@ class PairSampler:
             earliest >= self._blocked_before[anchors]
         )
 
-    def sample(self, rng: np.random.Generator) -> SampledPairs:
+    def _draw(self, rng: np.random.Generator) -> ItemIds:
         sampled = np.full(self.anchor_count, -1, dtype=np.int64)
         pending = np.flatnonzero(self._start < self._stop)
         # A few vectorized draws handle sparse histories. Scan the remaining short
@@ -132,7 +155,17 @@ class PairSampler:
             valid = self._valid(np.full(len(proposals), anchor), proposals)
             if valid.any():
                 sampled[anchor] = rng.choice(proposals[valid])
+        return sampled
 
+    def draw_items(self, rng: np.random.Generator) -> ItemIds:
+        """Return one encoded item per anchor with -1 for absent support."""
+        sampled = self._draw(rng)
+        supported = sampled >= 0
+        sampled[supported] = self._items[sampled[supported]]
+        return sampled
+
+    def sample(self, rng: np.random.Generator) -> SampledPairs:
+        sampled = self._draw(rng)
         used = sampled >= 0
         negatives = sampled[used]
         return SampledPairs(

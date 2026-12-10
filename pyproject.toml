@@ -20,6 +20,8 @@ dependencies = [
 readams = "readams:main"
 
 [project.optional-dependencies]
+faiss = ["faiss-cpu==1.16.1"]
+ranking = ["lightgbm==4.7.0"]
 torch-cpu = ["torch==2.14.0"]
 torch-cuda = ["torch==2.14.0; sys_platform == 'linux' or sys_platform == 'win32'"]
 

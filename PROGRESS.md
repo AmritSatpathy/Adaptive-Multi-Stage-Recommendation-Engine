@@ -28,6 +28,42 @@
 - Ran full and development comparisons using seeds 42, 123 and 2024. Item–item CF had the highest mean NDCG@10 in both validation regimes. Implicit ALS achieved mean standard NDCG@10 of 0.023236, and BPR with sampled unobserved items achieved mean randomized NDCG@10 of 0.001214. The results include both ranking metrics, seed-level values, and training support. [Factorization results](docs/learning/kuairand-factorization-results.md).
 - Verified 39 passing tests, including sparse ALS normal equations, BPR gradients, negative provenance, strict time bounds, saturated pools, cold-start fallback and matched CLI evaluation. Ruff lint, formatting and byte-identical development factorization replays passed.
 
+## M4 complete
+
+- Reverified M3. The full and development factorization replay reports matched their published SHA-256 values byte for byte. M4 reused the same source hashes, validation cutoff, daily candidate counts, and cohort support.
+- Implemented independent PyTorch encoders with point-in-time numeric features and optional mean-pooled positive history. Added masked in-batch, uniform and popularity-weighted negative strategies, cosine and dot scoring, softmax and BPR loss, checkpoint selection, and batched item exports. [Two-tower decisions](docs/decisions/0004-two-tower-retrieval.md).
+- Ran four development arms across three seeds and one full CPU reference run. The full run selected epoch 3, exported 7,130 vectors, and achieved NDCG@10 of 0.008322 on standard exposures and 0.001126 on randomized exposures. Item–item CF remained ahead on both validation regimes. [Results](docs/learning/kuairand-two-tower-results.md).
+- Verified 47 passing CPU tests, including model shapes, loss math, temporal negative masks, checkpoint reload, early stopping, and repeatable item exports. The isolated base suite passed 39 tests and skipped the PyTorch module. The repeated official development run produced a byte-identical report, checkpoint and vector export.
+- Locked separate CPU and CUDA PyTorch extras. NVML failed to initialize inside and outside the sandbox, so CUDA training remains unverified.
+
+## M5 complete
+
+- Reverified the M4 test suite and published report hashes. A fresh development run reproduced the checkpoint, report and vector archive byte for byte. M5 regenerated the full item vectors from the selected checkpoint before benchmarking.
+- Implemented exact Flat and HNSW search behind a batched raw-ID API with cosine and dot product, shared eligibility filtering, configurable graph and search parameters, and checksummed index save and reload. Added the optional locked FAISS CPU dependency and build, search and benchmark commands. [FAISS decisions](docs/decisions/0005-faiss-retrieval.md).
+- Benchmarked 512 warm validation queries against all 7,130 exported items and a synthetic 1,782-item allow-list. Published 64 matched search cases with build time, storage, RSS change, exact-neighbor recall, candidate fill, latency percentiles and throughput. A separate high-effort comparison showed the cost of near-exact HNSW search at k=1,000. [Results](docs/learning/kuairand-faiss-results.md).
+- Verified 67 passing tests with FAISS and PyTorch installed. The isolated FAISS-only suite passed 58 tests with one optional skip, and the base suite passed 39 with two optional skips. Tests cover exact scores and top-k against brute force, ties, padding, filtering, invalid and duplicate IDs, persistence and checksums, and replay of an M4 checkpoint. Both saved full-size indexes reloaded and returned the same permitted neighbors on 16 validation queries at the tested HNSW effort.
+
+## M6 complete
+
+- Reverified M5 with its 67-test suite, the two published benchmark hashes, and a full-catalogue top-10 replay. All 16 replay cases matched the published query provenance, eligible counts, recall and candidate fill.
+- Implemented a chronological ranker fit with a separately trained early two-tower checkpoint and saved Flat index. The validation report compares retrieval order, pointwise LightGBM and LambdaMART on matched retrieved exposure windows. Both rankers use the same mixed training groups and point-in-time features. [Ranking decisions](docs/decisions/0006-exposure-supported-ranking.md).
+- Trained and reloaded both models on full and development KuaiRand-Pure. The full pointwise and LambdaMART runs had higher NDCG@10 than retrieval order on the scored standard and randomized windows. The development width-300 run had lower support and both models trailed retrieval on that subset. [Results and limitations](docs/learning/kuairand-ranking-results.md).
+- Verified 73 passing tests with the ranking, FAISS and PyTorch CPU extras and 42 passing base tests with three optional skips. The development replay reproduced both model files and its report byte for byte. Lint, formatting and lockfile checks passed.
+
+## M7 complete
+
+- Reverified M6 with all 73 prior tests, published report hashes, and fresh full and development CPU ranking runs. Both native ranker models and the evaluation report reproduced byte for byte for each run.
+- Implemented bounded MMR with first-occurrence deduplication, stable ties, short-list handling, frozen item embeddings and an optional novelty control based on pre-validation exposure counts. The re-ranking CLI verifies M6 inputs, support and baseline metrics before reporting the sweep. [Re-ranking decisions](docs/decisions/0007-bounded-diversity-reranking.md).
+- Ran the full and development sweeps at @3 and @10 on the same M6 pointwise ranking windows. At relevance weight 0.25, MMR raised diversity@3 in both full validation regimes. Randomized NDCG@3 changed from 0.725052 to 0.724911. Most supported lists returned fewer than ten items, and the default prefix limit did not bind. [Results and limitations](docs/learning/kuairand-reranking-results.md).
+- Verified 91 CPU tests with LightGBM, FAISS and PyTorch plus 59 base tests with four optional skips. The repeated development re-ranking report was byte identical. Ruff lint, formatting, lockfile and documentation link checks passed.
+
+## M8 complete
+
+- Reverified M7 with its 91-test suite, the published report digests, and fresh full and development sweeps that reproduced the validation reports byte for byte.
+- Implemented fixed fast, balanced and quality policies and a staged adaptive controller. Rules use elapsed and queued time, in-flight load, prior exposures and the retrieval score gap. The traced cascade runs HNSW, pointwise ranking, MMR and an eligible popularity fallback. [Controller design](docs/decisions/0008-staged-budget-controller.md).
+- Ran full and development CPU replays with timing calibration on an earlier validation slice and paired measurement on later windows. The full run exercised all adaptive retrieval tiers and fallback. On standard windows at an idle 16 ms budget, adaptive and fixed balanced both scored NDCG@10 of 0.01021, with p95 of 11.53 and 11.63 ms and zero and one actual misses, respectively. [Results and limitations](docs/learning/kuairand-policy-results.md).
+- Verified 107 tests with the CPU model extras and 75 base tests with four optional skips. Verified the report and trace digests, fixed-policy output parity across scenarios, matched query and label support, and estimated and actual deadline flags across both runs.
+
 ## Planned
 
-M4 starts with two-tower retrieval and negative sampling. M5–M11 cover approximate search, ranking, diversity, adaptive computation, final evaluation and ablations, serving and load tests, and the portfolio report.
+M9 starts with final offline evaluation and ablations. M10 covers HTTP serving and load tests, and M11 covers the portfolio report.
