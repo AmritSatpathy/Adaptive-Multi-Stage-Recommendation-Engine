@@ -64,6 +64,25 @@
 - Ran full and development CPU replays with timing calibration on an earlier validation slice and paired measurement on later windows. The full run exercised all adaptive retrieval tiers and fallback. On standard windows at an idle 16 ms budget, adaptive and fixed balanced both scored NDCG@10 of 0.01021, with p95 of 11.53 and 11.63 ms and zero and one actual misses, respectively. [Results and limitations](docs/learning/kuairand-policy-results.md).
 - Verified 107 tests with the CPU model extras and 75 base tests with four optional skips. Verified the report and trace digests, fixed-policy output parity across scenarios, matched query and label support, and estimated and actual deadline flags across both runs.
 
-## Planned
+## M9 complete
 
-M9 starts with final offline evaluation and ablations. M10 covers HTTP serving and load tests, and M11 covers the portfolio report.
+- Reverified M8 with its 107-test suite and checked the published full and development report and trace digests, matched requests and support, all adaptive retrieval tiers, and actual and predicted deadline flags.
+- Implemented the paired offline study with three seeded workload trials, user-cluster quality intervals, whole-trial latency intervals, cohort and coverage reporting, and quality–latency frontiers. Added separate catalogue, logged-mixed and sampled-unobserved stage ablations. Validation writes a hash-bound plan that fixes final comparators and settings before the test files are read. [Offline-study protocol](docs/decisions/0009-frozen-offline-study.md).
+- Ran a development validation smoke and the full validation study. Standard validation selected fast at all three budgets. The single frozen final run scored 768 windows per exposure regime. At 16 ms on standard exposures, adaptive NDCG@10 was 0.00166 versus 0.00345 for fast, and p95 was 9.59 ms versus 6.67 ms. Results depend on candidate support, and these timings come from serial replay. [Results and limitations](docs/learning/kuairand-offline-study-results.md).
+- Verified 112 tests with the CPU model extras and 80 base tests with four optional skips. Audited all 30,132 validation and 21,189 final trace rows for matched comparisons, frozen settings, and candidate support.
+
+## M10 complete
+
+- Reverified M9 with all 112 prior tests, the frozen plan and report hashes, and matched request, candidate and label records for the 30,132 validation and 21,189 final trace rows.
+- Added the FastAPI service and loopback load benchmark. Serving verifies the same model and policy artifacts as the offline study, loads training features, and measures real queue time and competing requests for adaptive decisions. Readiness, strict request validation, eligible cold-start fallback, all four modes, stage traces and overload recovery are covered by API tests. [Serving protocol](docs/decisions/0010-http-serving-and-load.md).
+- Measured 6,480 reference requests across 54 live HTTP scenarios and 1,280 overload requests across eight scenarios, plus a 256-request smoke sweep. The reference returned HTTP 200 for every request. At closed concurrency 4 and 16 ms, adaptive p95 was 25.13 ms versus 37.74 ms for Fast, with 85% and 95% deadline misses. At concurrency 32, the server rejected 313 requests and all attempts missed budget. [HTTP results](docs/learning/kuairand-http-results.md).
+- Verified 122 tests with the serving and CPU model extras and 80 base tests with six optional skips. Checked all 8,016 raw HTTP trace rows and their recorded summaries and hashes. Ruff, formatting, lockfile and documentation link checks passed.
+
+## M11 complete
+
+- Reverified M10 with its 122-test suite and checked all 8,016 HTTP trace rows against their report digests, matched workloads, latency summaries and deadline counts.
+- Published the portfolio report with the FAISS comparison, exposure-supported ranking and diversity results, the frozen offline quality–latency frontier, and the HTTP load results. It records candidate support, uncertainty, operational trade-offs and measured limits. [Portfolio report](docs/portfolio/REPORT.md).
+- Rebuilt the Markdown, evidence snapshot and both SVG figures from eight pinned aggregate reports and from the checked-in compact evidence. Both rebuilds matched the published files byte for byte. The reproduction guide records the original CPU and HTTP command handoffs. [Reproduction guide](docs/portfolio/REPRODUCE.md).
+- Verified 127 tests with all CPU extras and 85 base tests with six optional skips. Ruff lint and formatting, lockfile integrity, repository links and documented Bash syntax checks passed.
+
+All planned milestones are complete.

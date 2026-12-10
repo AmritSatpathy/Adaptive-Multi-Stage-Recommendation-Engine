@@ -272,10 +272,17 @@ def load_ranking_replay(
     tower_run: Path,
     index_dir: Path,
     protocol: RankingConfig,
+    *,
+    with_validation: bool = True,
 ) -> RankingReplay:
-    early = load_tower_replay(early_bundle, tower_run)
+    early = load_tower_replay(early_bundle, tower_run, with_validation=with_validation)
     _check_common_release(bundle, early_bundle)
-    data = load_snapshot(bundle, protocol.label_lag_minutes, with_history=True)
+    data = load_snapshot(
+        bundle,
+        protocol.label_lag_minutes,
+        with_history=True,
+        with_validation=with_validation,
+    )
     early_history = early.snapshot.training.history
     assert early_history is not None and data.training.history is not None
     lower, upper = ranker_fit_bounds(

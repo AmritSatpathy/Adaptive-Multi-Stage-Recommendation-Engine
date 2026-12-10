@@ -1,0 +1,37 @@
+{
+  "evidence_sha256": "fca24a61c84d49aa8c50e990dd78e79588cecc853cb369e31b4507792d42579b",
+  "reports": {
+    "ann": {
+      "path": "m5-full-faiss.json",
+      "sha256": "1d8e9d7adb8fdbbacbb03ed598aa484664a6acb94ac1eb28b4cabf8cfbb469a5"
+    },
+    "ranking": {
+      "path": "m6-full-ranking/report.json",
+      "sha256": "316d576e2ebf07973379026cd9d09178c7afa1e9f634a8ac03ebbdc76574f382"
+    },
+    "reranking": {
+      "path": "m7-full-reranking.json",
+      "sha256": "ffe2999274a804f09c536f4fb4a89ced9f886c8f6628db67b25206acf4c484f0"
+    },
+    "offline_validation": {
+      "path": "m9-full-study/report.json",
+      "sha256": "3311396e53557435b2c34264468d1ee69b431f9cb23d78ab0c27ed4b45a9f608"
+    },
+    "offline_final": {
+      "path": "m9-full-study/final/report.json",
+      "sha256": "9cca152cb9bc3931b044d4e8ba63f68e78470f0ab146ef83f510c0bbda6e048c"
+    },
+    "http_smoke": {
+      "path": "m10-http-smoke/report.json",
+      "sha256": "b70cf3e621f4c4305063a0d86491f2fc8ecaaeda7a6dd30ed37c16669ab78f85"
+    },
+    "http_reference": {
+      "path": "m10-http-reference/report.json",
+      "sha256": "8dcae6d2959152ee4d3262d1d49910c5778c63c89d2db652c5cdc811f366436a"
+    },
+    "http_overload": {
+      "path": "m10-http-overload/report.json",
+      "sha256": "6d49d0810f693bc06aa95b50936bb9b18cc6afa19216cef44bb5e2b0f0724dbf"
+    }
+  }
+}

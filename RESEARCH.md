@@ -45,6 +45,10 @@ M8 uses staged rules for request difficulty and remaining time. An observed retr
 
 The offline study keeps catalogue recovery, logged mixed windows and sampled candidate ordering separate because their candidate pools and label support differ. Paired user resampling preserves windows from the same person when estimating quality differences. Latency resampling uses whole serial trials. [Offline study protocol](docs/decisions/0009-frozen-offline-study.md).
 
+M10 measures the gap between controller estimates, inference latency and client-observed service latency. The loopback load sweep varies client concurrency, arrival shape and deadline on matched validation request keys. Admission rejections count toward missed deadlines. [Load methodology](docs/decisions/0010-http-serving-and-load.md).
+
+The measured answers and their remaining limits are summarized in the [portfolio report](docs/portfolio/REPORT.md).
+
 ## Testable questions
 
 1. Under a shared request replay and the same p95 latency cap, does adaptive computation improve NDCG@10 relative to the strongest feasible fixed policy?

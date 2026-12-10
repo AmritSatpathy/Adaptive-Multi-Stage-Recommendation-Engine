@@ -92,6 +92,31 @@ def main() -> None:
     study.add_argument("--samples-per-regime", type=int)
     study.add_argument("--sampled-alternatives", type=int)
     study.add_argument("--bootstrap-draws", type=int)
+    serve = commands.add_parser(
+        "serve", help="Serve the frozen recommendation cascade on loopback"
+    )
+    _add_ranking_inputs(serve)
+    serve.add_argument("--hnsw-index", required=True, type=Path)
+    serve.add_argument("--ranking-run", required=True, type=Path)
+    serve.add_argument("--policy-run", required=True, type=Path)
+    serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--slots", type=int, default=2)
+    serve.add_argument("--queue-capacity", type=int, default=16)
+    load = commands.add_parser(
+        "load-benchmark", help="Measure real loopback HTTP recommendation load"
+    )
+    load.add_argument("--study-dir", required=True, type=Path)
+    load.add_argument("--output-dir", required=True, type=Path)
+    load.add_argument("--port", type=int, default=8000)
+    load.add_argument("--concurrency", type=int, nargs="+")
+    load.add_argument("--patterns", choices=("closed", "paced", "burst"), nargs="+")
+    load.add_argument("--budgets-ms", type=float, nargs="+")
+    load.add_argument(
+        "--modes", choices=("fast", "balanced", "quality", "adaptive"), nargs="+"
+    )
+    load.add_argument("--requests", type=int)
+    load.add_argument("--rate-rps", type=float)
+    load.add_argument("--seed", type=int)
     args = parser.parse_args()
     try:
         if args.command == "prepare":
@@ -109,6 +134,10 @@ def main() -> None:
             _run_policy_benchmark(args)
         elif args.command == "offline-study":
             _run_offline_study(args)
+        elif args.command == "serve":
+            _run_serve(args)
+        elif args.command == "load-benchmark":
+            _run_http_benchmark(args)
         elif args.command in ("index-build", "index-search", "ann-benchmark"):
             _run_ann(args)
         else:
@@ -510,6 +539,71 @@ def _run_offline_study(args: argparse.Namespace) -> None:
                 settings[field] = tuple(settings[field])
         validate_study(inputs, args.study_dir, StudyConfig(**settings))
         print(f"Wrote validation report and frozen plan to {args.study_dir}")
+
+
+def _run_serve(args: argparse.Namespace) -> None:
+    try:
+        import uvicorn
+
+        from .policy.artifacts import PolicyInputs
+        from .serving.api import create_app
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("uvicorn", "fastapi", "lightgbm", "faiss", "torch"):
+            raise
+        raise ValueError(
+            "Install serving dependencies with uv sync --locked --extra serving --extra ranking --extra faiss --extra torch-cpu"
+        ) from exc
+    if not 1 <= args.port <= 65_535:
+        raise ValueError("Port must be between 1 and 65535")
+    inputs = PolicyInputs(
+        args.bundle,
+        args.early_bundle,
+        args.tower_run,
+        args.index,
+        args.hnsw_index,
+        args.ranking_run,
+        args.policy_run,
+    )
+    app = create_app(inputs, slots=args.slots, queue_capacity=args.queue_capacity)
+    uvicorn.run(app, host="127.0.0.1", port=args.port, workers=1, access_log=False)
+
+
+def _run_http_benchmark(args: argparse.Namespace) -> None:
+    import asyncio
+
+    try:
+        import httpx
+
+        from .serving.benchmark import LoadConfig, run_load_benchmark
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("httpx", "fastapi", "uvicorn", "psutil"):
+            raise
+        raise ValueError(
+            "Install HTTP benchmark dependencies with uv sync --locked --extra serving"
+        ) from exc
+    settings = {
+        field: tuple(getattr(args, field))
+        for field in ("concurrency", "patterns", "budgets_ms", "modes")
+        if getattr(args, field) is not None
+    }
+    settings.update(
+        {
+            field: getattr(args, field)
+            for field in ("requests", "rate_rps", "seed")
+            if getattr(args, field) is not None
+        }
+    )
+    try:
+        asyncio.run(
+            run_load_benchmark(
+                args.port, args.study_dir, args.output_dir, LoadConfig(**settings)
+            )
+        )
+    except httpx.HTTPError as exc:
+        raise ValueError(
+            f"HTTP benchmark could not reach a healthy local server: {exc}"
+        ) from exc
+    print(f"Wrote HTTP load results and traces to {args.output_dir}")
 
 
 def _run_evaluation(args: argparse.Namespace) -> None:

@@ -1,24 +1,19 @@
 """Validation selection and a separate, frozen final offline replay."""
 
 import json
-import platform
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TextIO
 
-import faiss
-import lightgbm
 import numpy as np
 import pandas as pd
-import torch
 
 from readams.data.schema import EXPOSURE_KEYS
+from readams.policy.artifacts import PolicyInputs as StudyInputs
+from readams.policy.artifacts import PolicyModels, open_policy_models
 from readams.policy.cascade import (
-    BudgetCascade,
     Candidates,
     CascadeRequest,
     UserContext,
@@ -27,21 +22,11 @@ from readams.policy.controller import (
     DEFAULT_RETURN_COUNT,
     POLICY_VERSION,
     PROFILES,
-    BudgetController,
-    StageCosts,
 )
-from readams.policy.models import ModelStages
 from readams.reranking.mmr import exposure_novelty
-from readams.retrieval.faiss_index import FaissIndex
 
 from .baselines import DEFAULT_SEEDS, REGIMES, _read_partition, _sha256
 from .offline_metrics import pareto_frontier
-from .ranking import (
-    RankingReplay,
-    load_ranking_replay,
-    ranking_threads,
-    read_ranking_report,
-)
 from .study_plot import save_frontier
 from .study_results import SlateMeasures, StudyRow, compare, summarize
 from .study_samples import StudyQuery, study_queries
@@ -91,98 +76,6 @@ class StudyConfig:
             )
 
 
-@dataclass(frozen=True)
-class StudyInputs:
-    bundle: Path
-    early_bundle: Path
-    tower_run: Path
-    flat_index: Path
-    hnsw_index: Path
-    ranking_run: Path
-    policy_run: Path
-
-
-@dataclass(frozen=True)
-class _ModelBundle:
-    replay: RankingReplay
-    stages: ModelStages
-    cascade: BudgetCascade
-    hashes: dict[str, object]
-    validation_start: int
-    runtime: dict[str, object]
-
-
-@contextmanager
-def _open_models(inputs: StudyInputs) -> Iterator[_ModelBundle]:
-    rank_path = inputs.ranking_run / "report.json"
-    model_path = inputs.ranking_run / "pointwise.txt"
-    policy_path = inputs.policy_run / "report.json"
-    policy = json.loads(policy_path.read_text(encoding="utf-8"))
-    if (
-        policy.get("format_version") != 1
-        or policy.get("policy_version") != POLICY_VERSION
-        or policy.get("profiles") != [asdict(p) for p in PROFILES]
-    ):
-        raise ValueError(
-            "Expected a compatible M8 calibration report and policy profiles"
-        )
-    protocol, threads, source = read_ranking_report(rank_path)
-    with ranking_threads(threads):
-        replay = load_ranking_replay(
-            inputs.bundle,
-            inputs.early_bundle,
-            inputs.tower_run,
-            inputs.flat_index,
-            protocol,
-        )
-        replay.verify_source(source)
-        index = FaissIndex.load(inputs.hnsw_index)
-        hashes = {
-            **replay.inputs_sha256,
-            "hnsw_manifest": _sha256(inputs.hnsw_index / "manifest.json"),
-            "ranking_report": _sha256(rank_path),
-            "pointwise_model": _sha256(model_path),
-        }
-        cutoffs = policy.get("cutoffs_ms", {})
-        lower = cutoffs.get("calibration_end")
-        if (
-            hashes != policy.get("inputs_sha256")
-            or {key: cutoffs.get(key) for key in replay.cutoffs_ms} != replay.cutoffs_ms
-            or type(lower) is not int
-            or not replay.cutoffs_ms["validation"] < lower < replay.cutoffs_ms["test"]
-            or policy["runtime"]["threads"] != threads
-        ):
-            raise ValueError("M8 calibration is incompatible with the study inputs")
-        controller = BudgetController(
-            {
-                name: StageCosts(**cost)
-                for name, cost in policy["calibration"]["costs_ms"].items()
-            },
-            policy["calibration"]["reserve_ms"],
-        )
-        stages = ModelStages(
-            replay, index, lightgbm.Booster(model_file=str(model_path)), threads
-        )
-        yield _ModelBundle(
-            replay,
-            stages,
-            BudgetCascade(stages, controller),
-            {**hashes, "m8_report": _sha256(policy_path)},
-            lower,
-            {
-                "python": platform.python_version(),
-                "platform": platform.platform(),
-                "numpy": np.__version__,
-                "pandas": pd.__version__,
-                "torch": str(torch.__version__),
-                "lightgbm": lightgbm.__version__,
-                "faiss": faiss.__version__,
-                "threads": threads,
-                "calibration_runtime": policy["runtime"],
-            },
-        )
-
-
 def _history(user: UserContext) -> str:
     if not user.warm:
         return "cold_user"
@@ -196,7 +89,7 @@ def _request(query: StudyQuery, budget: float, candidates=None) -> CascadeReques
 
 
 def _diagnostic_lists(
-    models: _ModelBundle, request: CascadeRequest, user: UserContext
+    models: PolicyModels, request: CascadeRequest, user: UserContext
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     stages = models.stages
     k, profile = DEFAULT_RETURN_COUNT, PROFILES[-1]
@@ -292,7 +185,7 @@ def _frontiers(conditions: list[dict]) -> dict[str, dict]:
 
 
 def _evaluate(
-    models: _ModelBundle,
+    models: PolicyModels,
     partitions: dict[str, pd.DataFrame],
     lower: int,
     upper: int,
@@ -450,7 +343,7 @@ def _plan(report: dict, digest: str) -> dict:
 
 
 def _run(
-    models: _ModelBundle,
+    models: PolicyModels,
     config: StudyConfig,
     stage: Path,
     partitions: dict[str, pd.DataFrame],
@@ -495,7 +388,7 @@ def validate_study(inputs: StudyInputs, study_dir: Path, config: StudyConfig) ->
         raise FileExistsError(f"Study output already exists: {study_dir}")
     study_dir.parent.mkdir(parents=True, exist_ok=True)
     with (
-        _open_models(inputs) as models,
+        open_policy_models(inputs) as models,
         TemporaryDirectory(prefix=".study-", dir=study_dir.parent) as temp,
     ):
         stage = Path(temp) / "validation"
@@ -539,7 +432,7 @@ def test_study(inputs: StudyInputs, study_dir: Path) -> None:
         if output.exists():
             raise FileExistsError(f"Frozen final study already exists: {output}")
         with (
-            _open_models(inputs) as models,
+            open_policy_models(inputs) as models,
             TemporaryDirectory(prefix=".test-", dir=study_dir) as temp,
         ):
             if models.hashes != plan["inputs_sha256"]:

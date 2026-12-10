@@ -46,7 +46,9 @@ class TowerReplay:
         return model.encode_users(*_user_tensors(inputs, torch.device("cpu"))).numpy()
 
 
-def load_tower_replay(bundle: Path, tower_run: Path) -> TowerReplay:
+def load_tower_replay(
+    bundle: Path, tower_run: Path, *, with_validation: bool = True
+) -> TowerReplay:
     run = json.loads((tower_run / "report.json").read_text(encoding="utf-8"))
     if not isinstance(run, dict) or run.get("format_version") != 1:
         raise ValueError("Expected an M4 two-tower report")
@@ -54,7 +56,9 @@ def load_tower_replay(bundle: Path, tower_run: Path) -> TowerReplay:
     if type(lag) is not int or lag < 0 or type(run.get("best_epoch")) is not int:
         raise ValueError("Two-tower report is missing its label lag or selected epoch")
     loaded = load_tower_checkpoint(tower_run / "best.pt")
-    snapshot = load_snapshot(bundle, lag, with_history=True)
+    snapshot = load_snapshot(
+        bundle, lag, with_history=True, with_validation=with_validation
+    )
     catalogue = bundle / "catalogue_upload_dates.csv.gz"
     hashes = {**snapshot.inputs_sha256, catalogue.name: _sha256(catalogue)}
     if loaded.inputs_sha256 != hashes or loaded.epoch != run["best_epoch"]:

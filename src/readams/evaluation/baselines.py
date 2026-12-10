@@ -343,9 +343,9 @@ class ValidationSnapshot:
 
 
 def load_snapshot(
-    bundle: Path, lag_minutes: int, *, with_history: bool
+    bundle: Path, lag_minutes: int, *, with_history: bool, with_validation: bool = True
 ) -> ValidationSnapshot:
-    """Read the shared train and validation inputs without opening test partitions."""
+    """Load training and fingerprint the bundle, optionally decoding validation rows."""
     manifest_path = bundle / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or manifest.get("format_version") != 1:
@@ -373,6 +373,7 @@ def load_snapshot(
     validation = {
         regime: _read_partition(path, exposure, cutoff, test_start)
         for exposure, (regime, path) in enumerate(validation_paths.items())
+        if with_validation
     }
     lag_ms = lag_minutes * 60_000
     label_cutoff = cutoff - lag_ms
@@ -390,11 +391,10 @@ def load_snapshot(
     positive_users = set(training.positives["user_id"].unique().tolist())
     # Only standard exposure identities and timestamps determine catalogue admission.
     exposure_columns = ["video_id", "time_ms"]
-    first_seen = (
-        pd.concat([train[exposure_columns], validation["standard"][exposure_columns]])
-        .groupby("video_id")["time_ms"]
-        .min()
-    )
+    available = train[exposure_columns]
+    if with_validation:
+        available = pd.concat([available, validation["standard"][exposure_columns]])
+    first_seen = available.groupby("video_id")["time_ms"].min()
 
     return ValidationSnapshot(
         training=training,

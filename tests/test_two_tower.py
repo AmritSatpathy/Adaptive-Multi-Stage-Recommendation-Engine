@@ -1,6 +1,8 @@
+import asyncio
 import json
 import subprocess
 import sys
+from importlib.util import find_spec
 from math import log1p
 from pathlib import Path
 
@@ -715,6 +717,131 @@ def test_chronological_ranking_reranking_and_budget_cascade_cli(
     )
     assert duplicate.returncode == 2
     assert "Frozen final study already exists" in duplicate.stderr
+
+    if find_spec("fastapi") is not None:
+        from httpx import ASGITransport, AsyncClient
+
+        from readams.policy.artifacts import PolicyInputs, open_policy_models
+        from readams.serving.api import create_app
+        from readams.serving.schema import fingerprint
+
+        inputs = PolicyInputs(late, prepared, tower, index, hnsw, output, policy)
+        with open_policy_models(inputs, with_validation=False) as verified:
+            assert verified.replay.data.validation == {}
+            assert verified.replay.generator.replay.snapshot.validation == {}
+            expected = fingerprint(verified.hashes)
+
+        async def check_api():
+            app = create_app(inputs)
+            async with (
+                app.router.lifespan_context(app),
+                AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client,
+            ):
+
+                async def recommend(**kwargs):
+                    # Poll the worker's completion in this socket-free ASGI test.
+                    task = asyncio.create_task(client.post("/recommend", **kwargs))
+                    async with asyncio.timeout(10):
+                        while not task.done():
+                            await asyncio.sleep(0.01)
+                    return task.result()
+
+                health = await client.get("/health")
+                assert health.status_code == 200
+                assert health.json()["bundle_sha256"] == expected
+                assert health.json()["catalogue_items"] == 4
+                assert health.json()["min_time_ms"] == BASE + DAY_MS
+                template = {
+                    "user_id": 1,
+                    "time_ms": BASE + DAY_MS,
+                    "tab": 1,
+                    "budget_ms": 5000,
+                }
+                for mode in ("fast", "balanced", "quality", "adaptive"):
+                    response = await recommend(json={**template, "mode": mode})
+                    assert response.status_code == 200
+                    served = response.json()
+                    assert set(served["item_ids"]) == {10, 11, 12, 13}
+                    assert served["trace"]["mode"] == mode
+                    assert served["trace"]["retrieval_profile"] == (
+                        mode if mode != "adaptive" else "balanced"
+                    )
+                    assert set(served["trace"]["stages_ms"]) == {
+                        "context",
+                        "controller",
+                        "retrieval",
+                        "ranking",
+                        "reranking",
+                    }
+                    assert served["trace"]["total_ms"] >= served["queue_ms"] >= 0
+                    assert (
+                        float(response.headers["x-readams-server-ms"])
+                        >= served["trace"]["total_ms"]
+                    )
+                for user in (1, 999):
+                    filtered = (
+                        await recommend(
+                            json={
+                                **template,
+                                "user_id": user,
+                                "mode": "fast",
+                                "allowed_item_ids": [999, 13, 10],
+                            },
+                        )
+                    ).json()
+                    assert set(filtered["item_ids"]) == {10, 13}
+                    assert filtered["trace"]["exit"] == (
+                        "reranking" if user == 1 else "cold_start"
+                    )
+                tiny = (
+                    await recommend(json={**template, "budget_ms": 0.000001})
+                ).json()
+                assert (
+                    tiny["trace"]["exit"] == "budget_fallback"
+                    and tiny["trace"]["actual_miss"]
+                )
+                empty = (
+                    await recommend(json={**template, "allowed_item_ids": []})
+                ).json()
+                assert empty["item_ids"] == []
+                for invalid in (
+                    {"mode": "turbo"},
+                    {"user_id": "1"},
+                    {"user_id": 2**63},
+                    {"budget_ms": 0},
+                    {"allowed_item_ids": [False]},
+                    {"time_ms": BASE},
+                    {"queued_ms": 4},
+                    {"in_flight": 0},
+                ):
+                    rejected_request = await recommend(json={**template, **invalid})
+                    assert rejected_request.status_code == 422
+                invalid_nan = await client.post(
+                    "/recommend",
+                    content='{"user_id":1,"budget_ms":NaN}',
+                    headers={"content-type": "application/json"},
+                )
+                assert invalid_nan.status_code == 422
+
+        asyncio.run(check_api())
+        policy_report = policy / "report.json"
+        original = policy_report.read_bytes()
+        altered = json.loads(original)
+        altered["inputs_sha256"]["pointwise_model"] = "mismatch"
+        policy_report.write_text(json.dumps(altered))
+
+        async def check_startup_rejects_mixed_artifacts():
+            app = create_app(inputs)
+            async with app.router.lifespan_context(app):
+                pytest.fail("the server loaded a mixed artifact bundle")
+
+        with pytest.raises(
+            ValueError, match="incompatible with the frozen policy inputs"
+        ):
+            asyncio.run(check_startup_rejects_mixed_artifacts())
+        policy_report.write_bytes(original)
 
     # The replay rejects an M6 report whose support no longer describes the data.
     report["validation"]["random"]["support"]["mixed_windows"] += 1

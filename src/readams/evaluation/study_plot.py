@@ -17,11 +17,13 @@ _STYLES = {
 def save_frontier(frontiers: dict, phase: str, path: Path) -> None:
     figure = Figure(figsize=(9.2, 4.0), layout="constrained")
     canvas = FigureCanvasSVG(figure)
+    shown = set()
     for axis, (regime, group) in zip(
         figure.subplots(1, 2), frontiers.items(), strict=True
     ):
         for name, point in group["points"].items():
             mode = name.split("/")[1]
+            shown.add(mode)
             color, marker = _STYLES[mode]
             axis.scatter(
                 point["latency_p95_ms"],
@@ -49,6 +51,7 @@ def save_frontier(frontiers: dict, phase: str, path: Path) -> None:
     handles = [
         Line2D([], [], color=color, marker=marker, linestyle="none", label=mode.title())
         for mode, (color, marker) in _STYLES.items()
+        if mode in shown
     ]
     handles.append(
         Line2D([], [], color="#3e4852", linestyle="--", label="Pareto frontier")
@@ -56,5 +59,7 @@ def save_frontier(frontiers: dict, phase: str, path: Path) -> None:
     figure.suptitle(
         f"KuaiRand-Pure {'final test' if phase == 'test' else 'validation'}"
     )
-    figure.legend(handles=handles, loc="outside lower center", ncols=5, frameon=False)
+    figure.legend(
+        handles=handles, loc="outside lower center", ncols=len(handles), frameon=False
+    )
     canvas.print_svg(path, metadata={"Date": None})

@@ -51,21 +51,26 @@ M7 replays saved M6 rankers on the same supported validation windows. It checks 
 
 The adaptive policy takes queue time, in-flight load, prior exposure count and calibrated stage costs at admission. It uses actual elapsed monotonic time and the retrieval score gap to choose downstream work. Return the best eligible list available when another stage cannot fit, or use early popularity if retrieval cannot run. The cascade records policy version, stage choices, initial estimated completion and actual elapsed time. HNSW effort is passed per request.
 
-M8 measures fixed-profile costs on an earlier validation slice before measuring adaptive decisions on a later paired slice. Calibration uses stage p95 values as estimates. Reported end-to-end percentiles come from whole requests. M10 will measure end-to-end latency under HTTP load. [Controller and replay](docs/decisions/0008-staged-budget-controller.md).
+M8 measures fixed-profile costs on an earlier validation slice before measuring adaptive decisions on a later paired slice. Calibration uses stage p95 values as estimates. Reported end-to-end percentiles come from whole requests. M10 measures actual HTTP latency separately from the offline replay. [Controller and replay](docs/decisions/0008-staged-budget-controller.md).
 
 M9 evaluates fixed and adaptive policies on later paired validation windows with frozen M8 costs. It selects a feasible fixed comparator per budget, checks a saved plan before reading the test partitions, and reports catalogue recovery separately from label-supported and sampled diagnostics. Quality intervals keep each user's paired windows together and latency intervals resample whole trials. [Offline evaluation](docs/decisions/0009-frozen-offline-study.md).
+
+## HTTP serving
+
+The service uses the same verified policy artifacts as M9. FastAPI validates requests, and a bounded queue dispatches synchronous inference to worker slots. Actual admission queue time and co-running requests feed the adaptive controller. Health exposes the model fingerprint and minimum query timestamp, and recommendations include their stage traces. The benchmark measures both end-to-end HTTP latency and its server-side components. [Serving and load protocol](docs/decisions/0010-http-serving-and-load.md).
 
 ## Repository layout
 
 | Location | Responsibility |
 | --- | --- |
 | `src/readams/data/`, `configs/`, `tests/` | Implemented KuaiRand schema, features, preparation configs, and tests. |
-| `src/readams/retrieval/`, `src/readams/evaluation/` | Implemented CPU retrieval baselines and shared validation reporting. Later milestones extend these packages. |
+| `src/readams/retrieval/`, `src/readams/evaluation/` | Implemented CPU retrieval baselines and shared validation, benchmark and final-study reporting. |
 | `src/readams/ranking/` | Implemented exposure-supported examples, point-in-time features, and LightGBM models. |
 | `src/readams/reranking/` | Implemented bounded MMR and exposure-based novelty. |
 | `src/readams/policy/` | Implemented budget rules, model stages and a traced cascade. |
-| `src/readams/serving/` | Planned HTTP service. |
+| `src/readams/serving/` | Implemented HTTP service, bounded admission, trace schema and load benchmark. |
 | `data/` | Ignored input and generated data for local experiments. |
 | `docs/decisions/`, `docs/learning/` | Assumptions and their consequences, plus verified dataset and modeling notes. |
+| `docs/portfolio/`, `scripts/build_portfolio.py` | Published synthesis, compact aggregate evidence, pinned source reports and deterministic document and figure build. |
 
-The CPU path is required for smoke tests. Classical baselines run without the optional PyTorch, FAISS and LightGBM extras. Neural retrieval has locked PyTorch CPU and CUDA builds, while vector search and ranking use locked CPU dependencies. Add FastAPI when serving begins. Profile neural batch sizes and memory on constrained hardware before choosing CUDA training defaults.
+The CPU path is required for smoke tests. Classical baselines run without the optional PyTorch, FAISS and LightGBM extras. Neural retrieval has locked PyTorch CPU and CUDA builds, while vector search and ranking use locked CPU dependencies. FastAPI, Uvicorn and the HTTP benchmark are in the optional serving extra. Profile neural batch sizes and memory on constrained hardware before choosing CUDA training defaults.

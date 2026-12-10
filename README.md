@@ -1,6 +1,6 @@
 # Adaptive Multi-Stage Recommendation Engine
 
-A video recommendation project investigating how to allocate retrieval and ranking work under a serving latency budget. The current implementation prepares KuaiRand-Pure with point-in-time features and compares retrieval, ranking, re-ranking and adaptive computation on held-out validation. [Progress](PROGRESS.md) · [Architecture](DESIGN.md) · [Milestones](PLANS.md).
+A CPU video recommendation cascade for KuaiRand-Pure, with a frozen offline evaluation and a measured FastAPI load sweep. The project tests how retrieval breadth, ranking and request-time compute affect observable relevance and deadline attainment. [Portfolio report](docs/portfolio/REPORT.md) · [Architecture](DESIGN.md) · [Milestones](PLANS.md).
 
 ## Set up and prepare data
 
@@ -150,12 +150,49 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 uv run --locked --extra ranking --extra
 
 Validation writes `plan.json`, `report.json`, `trace.jsonl`, and `frontier.svg`. For a frozen final run, repeat the command with `--phase test` and the same artifact paths and study directory. The final phase takes the settings and comparators from the plan, then writes its results to the `final/` subdirectory. Use validation or synthetic data to develop and tune. Seeds, budgets, sample counts and bootstrap draws can be configured during validation. [Study protocol](docs/decisions/0009-frozen-offline-study.md) · [Measured results](docs/learning/kuairand-offline-study-results.md).
 
+## Serve and benchmark over HTTP
+
+Use the same prepared data, index and model artifacts as the M8 calibration and M9 validation plan. Start the server in one terminal.
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 uv run --locked --extra serving --extra ranking --extra faiss --extra torch-cpu readams serve \
+  --bundle data/prepared/pure --early-bundle data/prepared/pure-retriever \
+  --tower-run data/experiments/m6-full-early-tower --index data/experiments/m6-full-early-flat \
+  --hnsw-index data/experiments/m8-full-early-hnsw --ranking-run data/experiments/m6-full-ranking \
+  --policy-run data/experiments/m8-full-sweep
+```
+
+In another terminal, check readiness, request recommendations, or run the paired HTTP sweep.
+
+```bash
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/recommend -H 'Content-Type: application/json' \
+  -d '{"user_id":42,"tab":1,"mode":"adaptive","budget_ms":16}'
+
+uv run --locked --extra serving readams load-benchmark \
+  --study-dir data/experiments/m9-full-study --output-dir data/experiments/http-reference
+```
+
+The server defaults to two worker slots and sixteen waiting requests. Use `--slots` and `--queue-capacity` to configure admission. Supply the same `--port` to both commands when changing the default.
+
+The benchmark writes `report.json` and `trace.jsonl`. Configure it with `--concurrency`, `--patterns`, `--budgets-ms`, `--modes`, `--requests`, `--rate-rps` or `--seed`. To reproduce the overload sweep, add `--requests 160 --concurrency 32 --patterns closed burst --budgets-ms 8 16 --rate-rps 400` and choose a fresh output directory. [API contract](docs/decisions/0010-http-serving-and-load.md) · [Measured HTTP results](docs/learning/kuairand-http-results.md).
+
+## Rebuild the portfolio report
+
+Generate the published tables and SVGs from the checked-in aggregate evidence. This command uses the base environment.
+
+```bash
+uv run --locked python scripts/build_portfolio.py --output-dir /tmp/readams-portfolio
+```
+
+Add `--runs data/experiments` to verify the original aggregate reports against their pinned SHA-256 values and reconstruct the evidence snapshot. [Exact commands and artifact handoffs](docs/portfolio/REPRODUCE.md).
+
 ## Verify
 
 ```bash
-uv run --locked --extra ranking --extra faiss --extra torch-cpu pytest -q
+uv run --locked --extra serving --extra ranking --extra faiss --extra torch-cpu pytest -q
 uv run --locked ruff check .
-uv run --locked ruff format --check src tests
+uv run --locked ruff format --check src scripts tests
 ```
 
 The tests use synthetic fixtures and run on CPU. A base install runs the tests that use the core dependencies, with FAISS, PyTorch and LightGBM module tests skipped. [Official release audit](docs/learning/kuairand-pure-audit.md) · [Research](RESEARCH.md) · [Experiment design](EXPERIMENTS.md).
